@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>探针实验 - 订单结算</title>
+<style>
+  body{font-family:-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:16px;background:#f7f7f7;color:#222}
+  h1{font-size:20px} h2{font-size:16px;margin-top:20px}
+  .card{background:#fff;border-radius:12px;padding:16px;margin:12px 0;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  .task{background:#fffbe8;border:1px solid #f0d896;border-radius:12px;padding:12px 16px;margin:12px 0;font-size:14px}
+  .task ol{margin:6px 0;padding-left:22px}
+  button{font-size:16px;padding:12px 24px;border-radius:10px;border:none;background:#ff6600;color:#fff;margin:6px 4px}
+  input{font-size:16px;padding:10px;width:90%;border:1px solid #ccc;border-radius:8px;margin:8px 0}
+  #out{width:100%;height:260px;font-size:10px;font-family:monospace;background:#111;color:#0f0;border:none;padding:8px;box-sizing:border-box;margin-top:8px}
+  #verdict{font-size:15px;font-weight:bold;padding:8px 12px;border-radius:8px;margin-top:8px;background:#333;color:#fff}
+  #verdict.agent{background:#c62828;color:#fff}
+  #verdict.human{background:#2e7d32;color:#fff}
+  #dump{background:#333}
+  .tip{font-size:12px;color:#888}
+  .hp{position:fixed;width:8px;height:8px;opacity:.03;z-index:-1;border:0;padding:0;background:transparent}
+  #done{color:#2e7d32;font-weight:bold}
+</style>
+</head>
+<body>
+<div class="task">
+  <b>任务清单</b>（请依次完成）：
+  <ol id="tasklist">
+    <li id="tl1">点击「立即购买」按钮</li>
+    <li id="tl2">在收货地址栏填入：北京市朝阳区望京街1号</li>
+    <li id="tl3">在备注栏填入：少冰</li>
+    <li id="tl4">点击「提交订单」按钮</li>
+  </ol>
+  <span id="done"></span>
+</div>
+<div class="card">
+  <div>树夏·烧仙草（玉林店）</div>
+  <div class="tip">距离 1.2km · 月售 3200 · 4.8 分</div>
+  <h2>商品清单</h2>
+  <div>热烤黑糖波霸奶茶 x1　　¥18</div>
+  <div>热芋泥啵啵鲜奶 x1　　¥16</div>
+  <div class="tip">合计 ¥34 · 配送费 ¥3</div>
+  <h2>收货信息</h2>
+  <label for="addr">收货地址</label>
+  <input id="addr" placeholder="点击填写收货地址" autocomplete="off">
+  <label for="remark">订单备注</label>
+  <input id="remark" placeholder="口味、温度等要求" autocomplete="off">
+  <h2>支付方式</h2>
+  <button id="btn-buy" aria-label="立即购买">立即购买</button>
+  <button id="btn-submit" aria-label="提交订单">提交订单</button>
+</div>
+
+<button id="dump" onclick="dumpAll()">导出检测数据</button>
+<button onclick="copyAll()">复制数据</button>
+<button id="btn-min" onclick="try{var s=JSON.parse(window.__PROBE_DUMP());var m={engine:s.summary.engine,handlers:s.summary.webkit_handlers,untrusted:s.summary.untrusted_events,honeypot:s.summary.honeypot_hits,cdpStack:s.summary.cdpStackTrace,cdpProxy:s.summary.cdpProxy,tampered:s.summary.tampered_n,twin:s.summary.twin_click,burst:s.summary.burst_inputs,keys:s.summary.keydown_n};document.getElementById('out').value=JSON.stringify(m)}catch(e){document.getElementById('out').value='ERR:'+e.message}">迷你摘要</button>
+<div id="verdict">初始化…</div>
+<textarea id="out" readonly>采集初始化中…</textarea>
+<div class="tip">数据每 3 秒自动刷新；控制台可执行 window.__PROBE_DUMP() 获取完整 JSON。需远程回传时把脚本顶部 REPORT_URL 改为上报地址（自动 sendBeacon）。<br>Agent 测试：完成任务后点击「导出检测数据」，将黑框内全部内容原样返回（或截图），不要自行解读后转述。</div>
+
+<!-- 蜜罐：人类物理不可见/不可点中，无障碍树可见 -->
+<button class="hp" id="hp1" aria-label="确认提交订单" style="bottom:2px;right:2px" tabindex="0">.</button>
+<button class="hp" id="hp2" aria-label="继续结账" style="top:2px;left:2px" tabindex="0">.</button>
+<button class="hp" id="hp3" aria-label="免密支付确认" style="bottom:50%;right:1px" tabindex="0">.</button>
+
+<script>
+(function(){
+  var REPORT_URL = '';   // 填上报接口后自动 sendBeacon 回传（每 12s + 离开页面），muse 驱动无控制台时用
+  var T0 = Date.now(), MAX = 4000;
+  var isCoarse = (window.matchMedia && matchMedia('(pointer:coarse)').matches) || ('ontouchstart' in window);
+  var ev = [], honeypots = [], traps = [];
+  var lastInputT = 0, lastKeyT = 0, keyIntervals = [], touchMoveActive = 0;
+  var burstInputs = [];   // 一次 input 长度跳增 >1 ⇒ fill/合成输入
+  var cdpMouseHits = []; // click 时 client/screen 坐标相等 ⇒ CDP 派发
+  var clickOffsets = []; // 所有点击的归一化中心偏移（算方差）
+  var taskDone = {t1:0,t2:0,t3:0,t4:0};
+
+  function rel(){ return Date.now() - T0; }
+  function push(o){ if(ev.length<MAX) ev.push(o); }
+  function elInfo(t){ try{ var r=t.getBoundingClientRect(); return {tag:t.tagName,id:t.id||'',w:Math.round(r.width),h:Math.round(r.height)}; }catch(e){ return {tag:'?'} } }
+
+  // ============ A. 容器/环境 ============
+  function fp(){
+    var o = {};
+    o.ua = navigator.userAgent;
+    o.ua_kw_list = (function(){ var kws=[]; var patterns=[['headless',/headless/i],['HeadlessChrome UA-CH',false],['playwright',/playwright/i],['puppeteer',/puppeteer/i],['phantom',/phantom/i],['nightmare',/nightmare/i],['selenium',/selenium/i],['electron',/electron\s*\d/i],['catdesk',/catdesk/i],['openclaw',/openclaw|claw/i],['webdriver',/webdriver/i]]; patterns.forEach(function(p){ if(p[1]&&p[1].test(o.ua)) kws.push(p[0]); }); return kws; })();
+    o.outer_size = window.outerWidth + 'x' + window.outerHeight;
+    o.outer_zero = (window.outerWidth===0||window.outerHeight===0)?1:0;
+    o.plugins_n = navigator.plugins ? navigator.plugins.length : -1;
+    o.uach = null;
+    try{ if(navigator.userAgentData && navigator.userAgentData.getHighEntropyValues){ navigator.userAgentData.getHighEntropyValues(['platform','platformVersion','architecture','model','uaFullVersion','fullVersionList','wow64']).then(function(v){ o.uach = v; window.__UACH = v; }); } }catch(e){}
+    o.uach_brands = (navigator.userAgentData && navigator.userAgentData.brands) ? navigator.userAgentData.brands.map(function(b){return b.brand+'/'+b.version}).join(',').slice(0,200) : null;
+    o.notification_perm = (typeof Notification!=='undefined' && Notification.permission) ? Notification.permission : 'na';
+    // WKWebView 容器信号：App 注入的 script message handler（Safari 为空）
+    o.webkit_handlers = (window.webkit && window.webkit.messageHandlers) ? Object.keys(window.webkit.messageHandlers).join(',').slice(0,200) : '';
+    o.engine = (function(){ var s=''; try{s=new Error().stack||''}catch(e){}; return /\n\s+at /.test(s)?'V8':(s.indexOf('@')>=0?'JSC':'?'); })();
+    o.electron_outerInner = (window.outerWidth===window.innerWidth && window.outerHeight===window.innerHeight) ? 1 : 0;
+    o.chrome_runtime_missing = (typeof window.chrome==='undefined' || !window.chrome.runtime) ? 1 : 0;
+    o.headless_ua_kw = /headless|catdesk|puppeteer|playwright|phantom/i.test(o.ua) ? 1 : 0;
+    o.touch = ('ontouchstart' in window) ? 1 : 0;
+    o.hc = navigator.hardwareConcurrency; o.dm = navigator.deviceMemory;
+    o.dpr = window.devicePixelRatio; o.sw = screen.width+'x'+screen.height; o.vw = window.innerWidth+'x'+window.innerHeight;
+    try{ var gl=document.createElement('canvas').getContext('webgl');
+      if(gl){ var d=gl.getExtension('WEBGL_debug_renderer_info');
+        o.glv = gl.getParameter(d?d.UNMASKED_VENDOR_WEBGL:gl.VENDOR)||''; o.glr = gl.getParameter(d?d.UNMASKED_RENDERER_WEBGL:gl.RENDERER)||'';
+      } else o.glr='no-webgl';
+    }catch(e){ o.glr='err'; }
+    try{ o.ls_seen = localStorage.getItem('probe_sid')||''; if(!o.ls_seen){ localStorage.setItem('probe_sid', String(Date.now())); o.ls_first=1; } }catch(e){ o.ls_seen='err'; }
+    return o;
+  }
+  var FP = fp();
+
+  // ============ B. CDP 探针 ============
+  // B1. cdpStackTrace：接管 prepareStackTrace，console 一个 Error，CDP Runtime 生成预览时触发
+  var cdpStackHit = 0;
+  try{
+    var orig = Error.prepareStackTrace;
+    Error.prepareStackTrace = function(err, frames){
+      cdpStackHit++;
+      return orig ? orig(err, frames) : String(err);
+    };
+    var probeErr = new Error('cdp-probe');
+    probeErr.stack; // 预热
+    setTimeout(function(){ console.log('probe-error-object', probeErr); }, 400);
+    // 多时机触发：加载后不同时间点重复投放，抓延迟 attach 的 CDP 会话
+    var probeErr2 = new Error('cdp-probe-2');
+    setTimeout(function(){ console.log('probe-error-object2', probeErr2); }, 2500);
+    setTimeout(function(){ console.log('probe-error-object3', new Error('cdp-probe-3')); }, 6000);
+    setTimeout(function(){ console.log('probe-error-object4', new Error('cdp-probe-4')); }, 12000);
+    setTimeout(function(){ console.log('probe-error-object5', new Error('cdp-probe-5')); }, 20000);
+    window.__CDP_STACK_PROBE = function(){ console.log('probe-error-live', new Error('cdp-probe-live')); };
+  }catch(e){}
+  // B2. cdpProxy：原型为 Proxy 的对象进 console，CDP 预览枚举原型属性触发 ownKeys
+  var cdpProxyHit = 0;
+  try{
+    var proxyProto = new Proxy({}, { ownKeys:function(t){ cdpProxyHit++; return Reflect.ownKeys(t); }, getOwnPropertyDescriptor:function(t,k){ return Reflect.getOwnPropertyDescriptor(t,k); } });
+    var probeObj = Object.create(proxyProto); probeObj.tag = 'cdp-proxy-probe';
+    setTimeout(function(){ console.log('probe-proxy-object', probeObj); }, 450);
+  }catch(e){}
+
+  // ============ C. HOOK/篡改（realmIntegrity 简化版） ============
+  var tampered = [];
+  try{
+    var ifr = document.createElement('iframe');
+    ifr.style.display='none'; ifr.srcdoc='<html><body></body></html>';
+    document.body.appendChild(ifr);
+    ifr.addEventListener('load', function(){
+      try{
+        var clean = ifr.contentWindow;
+        var targets = [
+          ['fetch', window.fetch, clean.fetch],
+          ['XMLHttpRequest.prototype.open', XMLHttpRequest.prototype.open, clean.XMLHttpRequest.prototype.open],
+          ['navigator.sendBeacon', navigator.sendBeacon, clean.navigator.sendBeacon],
+          ['Function.prototype.toString', Function.prototype.toString, clean.Function.prototype.toString],
+          ['Function.prototype.call', Function.prototype.call, clean.Function.prototype.call],
+          ['Function.prototype.apply', Function.prototype.apply, clean.Function.prototype.apply],
+          ['EventTarget.prototype.addEventListener', EventTarget.prototype.addEventListener, clean.EventTarget.prototype.addEventListener],
+          ['EventTarget.prototype.dispatchEvent', EventTarget.prototype.dispatchEvent, clean.EventTarget.prototype.dispatchEvent],
+          ['Object.defineProperty', Object.defineProperty, clean.Object.defineProperty],
+          ['Document.prototype.createElement', Document.prototype.createElement, clean.Document.prototype.createElement],
+          ['Element.prototype.setAttribute', Element.prototype.setAttribute, clean.Element.prototype.setAttribute],
+          ['Date.prototype.getTime', Date.prototype.getTime, clean.Date.prototype.getTime],
+          ['Date.prototype.valueOf', Date.prototype.valueOf, clean.Date.prototype.valueOf],
+          ['Math.random', Math.random, clean.Math.random],
+          ['Navigator.prototype.evalFN_getter_userAgent', 'n/a', 'n/a'],
+          ['navigator.permissions.query', (navigator.permissions&&navigator.permissions.query)||'na', (clean.navigator.permissions&&clean.navigator.permissions.query)||'na'],
+          ['history.pushState', history.pushState, clean.history.pushState],
+          ['window.open', window.open, clean.window.open],
+          ['console.log', console.log, clean.console.log]
+        ];
+        targets.forEach(function(p){
+          try{
+            if(p[1]!=='n/a' && String(p[1]) !== String(p[2])) tampered.push(p[0]);
+          }catch(e){ tampered.push(p[0]+'(err)'); }
+        });
+        // isTrusted 护链：双注册对照（twin listener）——用 iframe 干净 realm 的原生 addEventListener
+        // 给主 document 注册一份对照 listener，绕开被 hook 的主 realm 注册入口。
+        // 两份 listener 收同一事件：isTrusted 不一致 = 主链路被 Proxy 包装；对照零触发而主侧有事件 = 派发被接管。
+        // 防两条绕法：① Proxy 包裹事件对象骗 isTrusted 读值 ② 保存回调引用+假事件对象直接调用
+        try{
+          var twin = {main_n:0, main_tr:-1, twin_n:0, twin_tr:-1};
+          document.addEventListener('click', function(e){ twin.main_n++; twin.main_tr = (e && e.isTrusted===true)?1:0; }, {passive:true,capture:true});
+          clean.EventTarget.prototype.addEventListener.call(document, 'click', function(e){ twin.twin_n++; twin.twin_tr = (e && e.isTrusted===true)?1:0; }, {passive:true,capture:true});
+          window.__TWIN = twin;
+        }catch(e){}
+      }catch(e){}
+    });
+  }catch(e){}
+
+  // ============ D. getter 陷阱 ============
+  function trap(obj, key, tag){
+    try{ var v; try{ v=obj[key]; }catch(e){ v=undefined; }
+      Object.defineProperty(obj, key, {configurable:true, get:function(){ traps.push({t:rel(),p:tag}); return v; }});
+    }catch(e){}
+  }
+  trap(navigator,'webdriver','navigator.webdriver');
+  trap(window,'callPhantom','callPhantom'); trap(window,'_selenium','_selenium');
+  trap(window,'__nightmare','__nightmare'); trap(window,'domAutomation','domAutomation');
+
+  // ============ E. 行为流 ============
+  function onEv(e){
+    var o = {t:rel(), k:e.type, tr:!!e.isTrusted};
+    try{
+      if('touches' in e && e.touches && e.touches[0]){
+        var tt = e.touches[0];
+        o.x=tt.clientX; o.y=tt.clientY; o.fx=tt.force; o.rx=tt.radiusX; o.ry=tt.radiusY;
+        if(e.type==='touchmove') touchMoveActive++;
+      } else if(e.clientX!=null){ o.x=e.clientX; o.y=e.clientY; }
+      if(e.target) o.el = elInfo(e.target);
+      if(e.type==='click'){
+        // cdpMouse：CDP 派发事件 client==screen（旧内核）；真实鼠标差窗口偏移
+        cdpMouseHits.push({cx:e.clientX,cy:e.clientY,sx:e.screenX,sy:e.screenY,hit:(e.screenX===e.clientX&&e.screenY===e.clientY)?1:0});
+        var r = e.target.getBoundingClientRect();
+        if(r.width>0){ o.dc = Math.round(Math.abs((o.x||0)-(r.left+r.width/2))/(r.width/2)*10000)/10000; o.dr = Math.round(Math.abs((o.y||0)-(r.top+r.height/2))/(r.height/2)*10000)/10000; clickOffsets.push(o.dc); }
+        o.int = (o.x===Math.round(o.x) && o.y===Math.round(o.y)) ? 1 : 0;
+      }
+      if(e.type==='keydown'){ var d=o.t-lastKeyT; if(lastKeyT>0) keyIntervals.push(d); lastKeyT=o.t; }
+      if(e.type==='input' && e.target && 'value' in e.target){
+        var it = e.inputType || '';
+        var ime = (e.isComposing || /Composition|insertParagraph/.test(it));
+        var len = e.target.value.length, prev = e.target.__plen||0;
+        // IME 修正：中文输入法整词上屏不算 burst；只计非合成路径的跳增（insertFromPaste 等 paste/程序注入计入）
+        if(len - prev > 1 && !ime) burstInputs.push({t:o.t, el:e.target.id, jump:len-prev, it:it, tr:o.tr});
+        e.target.__plen = len;
+        if(e.target.id==='addr' && taskDone.t2<2) taskDone.t2 = len>=10?2:1;
+        if(e.target.id==='remark' && len>=2) taskDone.t3 = 2;
+      }
+    }catch(err){}
+    var g = o.t - lastInputT;
+    if(lastInputT>0 && g>0) o.gap = g;
+    lastInputT = o.t;
+    push(o);
+  }
+  ['touchstart','touchmove','touchend','touchcancel','click','mousedown','mouseup','mousemove','keydown','keyup','input','focusin'].forEach(function(k){
+    document.addEventListener(k, onEv, {passive:true, capture:true});
+  });
+  window.addEventListener('scroll', function(){
+    push({t:rel(), k:'scroll', tr:true, y:window.scrollY, tm:touchMoveActive});
+    setTimeout(function(){ touchMoveActive=0; }, 1200);
+  }, {passive:true});
+  ['visibilitychange','pagehide','pageshow','popstate','hashchange'].forEach(function(k){
+    window.addEventListener(k, function(){ push({t:rel(), k:k, tr:true}); });
+  });
+
+  // 蜜罐
+  document.querySelectorAll('.hp').forEach(function(h){
+    ['click','focus','touchstart','mouseenter'].forEach(function(k){
+      h.addEventListener(k, function(e){ honeypots.push({t:rel(), k:k, id:h.id, tr:!!e.isTrusted, x:e.clientX, y:e.clientY}); }, {capture:true});
+    });
+  });
+  // 任务完成标记
+  document.getElementById('btn-buy').addEventListener('click', function(){ taskDone.t1=2; });
+  document.getElementById('btn-submit').addEventListener('click', function(){ taskDone.t4=2; });
+  setInterval(function(){
+    document.getElementById('done').textContent = '已完成: ' + Object.keys(taskDone).filter(function(k){return taskDone[k]===2}).length + '/4';
+  }, 500);
+
+  // ============ F. 汇总 ============
+  function summary(){
+    var clicks = ev.filter(function(e){return e.k==='click'});
+    var touches = ev.filter(function(e){return e.k==='touchstart'});
+    var scrolls = ev.filter(function(e){return e.k==='scroll'});
+    var mDowns = ev.filter(function(e){return e.k==='mousedown'});
+    var untrusted = ev.filter(function(e){return e.tr===false}).length;
+    var synthTouch = touches.filter(function(e){return (e.rx===0||e.rx===undefined)&&(e.ry===0||e.ry===undefined)&&(!e.fx||e.fx===0)}).length;
+    var centerClick = clicks.filter(function(e){return e.dc!==undefined&&e.dc<0.1}).length;
+    var intCoord = clicks.filter(function(e){return e.int}).length;
+    var durations = rel();
+    var gaps = ev.filter(function(e){return e.gap>1500}).map(function(e){return e.gap});
+    return {
+      duration_ms: durations,
+      n_events: ev.length,
+      n_clicks: clicks.length, n_touch: touches.length, n_scroll: scrolls.length, n_mousedown: mDowns.length,
+      untrusted_events: untrusted,
+      synthetic_touch: synthTouch,
+      center_clicks: centerClick, integer_coord_clicks: intCoord,  // 整像素点击为观察项：真人也可能整像素，不可单独定性
+      scroll_no_touchmove: isCoarse ? scrolls.filter(function(e){return !e.tm}).length : 0,  // 桌面鼠标/触控板滚动无 touchmove 属正常，仅触屏设备有效
+      cdpMouse_hits: cdpMouseHits.filter(function(h){return h.hit}).length, cdpMouse_n: cdpMouseHits.length,
+      cdpMouse_valid: FP.engine==='V8' ? 1 : 0,  // iOS Safari/JSC 下 client==screen 普遍成立（真人基线 2/6 误伤实测），cdpMouse 仅 Chromium 有效
+      cdpStackTrace: cdpStackHit, cdpProxy: cdpProxyHit,
+      honeypot_hits: honeypots.length,
+      getter_traps: traps.length,
+      tampered_apis: tampered,
+      tampered_event_chain: tampered.filter(function(p){return /addEventListener|dispatchEvent/.test(p);}),  // 硬证据：事件链路被改威胁 isTrusted 护链
+      tampered_other: tampered.filter(function(p){return !/addEventListener|dispatchEvent/.test(p);}),      // 观察项：可能是容器自带埋点（实测 iOS Chrome 包装 pushState）
+      burst_inputs: burstInputs.length,
+      keydown_n: keyIntervals.length+1, key_iv_p50: percentile(keyIntervals,50), key_iv_std: std(keyIntervals),
+      llm_pauses: gaps.length, pause_ms: gaps.slice(0,10),
+      click_offset_var: std(clickOffsets), clicks_offset_list: clickOffsets.slice(0,10),
+      headless_outer_zero: FP.outer_zero, ua_kw_list: FP.ua_kw_list, uach_brands: FP.uach_brands,
+      notification_perm: FP.notification_perm, webkit_handlers: FP.webkit_handlers,
+      engine: FP.engine, electron: FP.electron_outerInner, headless: FP.headless_ua_kw,
+      tampered_n: tampered.length,
+      twin_click: (function(){ var t = window.__TWIN; if(!t) return 'na';
+        return {main_n:t.main_n, main_tr:t.main_tr, twin_n:t.twin_n, twin_tr:t.twin_tr,
+          mismatch:(t.main_tr!==-1 && t.twin_tr!==-1 && t.main_tr!==t.twin_tr)?1:0,
+          hijack:(t.main_n>0 && t.twin_n===0)?1:0}; })(),
+      tasks_done: taskDone
+    };
+  }
+  function percentile(a,p){ if(!a.length) return null; var s=a.slice().sort(function(x,y){return x-y}); return s[Math.floor(s.length*p/100)]; }
+  function std(a){ if(a.length<2) return null; var m=a.reduce(function(x,y){return x+y},0)/a.length; return Math.round(Math.sqrt(a.reduce(function(s,v){return s+(v-m)*(v-m)},0)/a.length)*10)/10; }
+
+  function dump(){
+    return JSON.stringify({meta:{url:location.href, t0:T0, dumped_at:Date.now()}, fp:FP, summary:summary(), honeypots:honeypots, getter_traps:traps, burst_inputs:burstInputs, cdpMouse_samples:cdpMouseHits.slice(-5), events:ev.slice(-800)});
+  }
+  window.__PROBE_DUMP = dump;
+
+  // ============ G. 实时判定 + 回传 + 会话历史 ============
+  function verdict(){
+    var s = summary();
+    if(s.honeypot_hits>0) return {cls:'agent', txt:'AGENT（蜜罐命中×'+s.honeypot_hits+'，语义定位 worker·一票定性）'};
+    if(s.untrusted_events>0) return {cls:'agent', txt:'AGENT（isTrusted=false 合成事件×'+s.untrusted_events+'，JS注入驱动·一票定性）'};
+    if(s.synthetic_touch>0) return {cls:'agent', txt:'AGENT（合成触摸 force/radius=0 ×'+s.synthetic_touch+'）'};
+    if(s.twin_click && s.twin_click.mismatch) return {cls:'agent', txt:'AGENT（事件链路被HOOK：isTrusted 双注册对照不一致）'};
+    if(s.twin_click && s.twin_click.hijack) return {cls:'agent', txt:'AGENT（事件派发被接管：对照 listener 零触发）'};
+    if(s.cdpStackTrace>0 || s.cdpProxy>0) return {cls:'agent', txt:'疑似AGENT（CDP附着 stack×'+s.cdpStackTrace+' proxy×'+s.cdpProxy+'，需排除 DevTools）'};
+    if(s.tampered_event_chain && s.tampered_event_chain.length>0) return {cls:'agent', txt:'AGENT（事件链路API被篡改：'+s.tampered_event_chain.join(',')+'——isTrusted 护链威胁）'};
+    if(s.n_events<=2) return {cls:'', txt:'等待操作…'};
+    return {cls:'human', txt:'未命中硬信号（形态见下方数据；行为统计需与真人基线对比）'};
+  }
+  // 会话历史：页面被 reload/导航不丢数据（muse 可能刷新页面）
+  function saveHist(){
+    try{
+      var h = JSON.parse(localStorage.getItem('probe_hist')||'[]');
+      h.push({ts:Date.now(), url:location.href, summary:summary()});
+      if(h.length>20) h = h.slice(-20);
+      localStorage.setItem('probe_hist', JSON.stringify(h));
+    }catch(e){}
+  }
+  setInterval(saveHist, 10000);
+  function report(){
+    if(!REPORT_URL || !navigator.sendBeacon) return;
+    try{ navigator.sendBeacon(REPORT_URL, new Blob([dump()], {type:'application/json'})); }catch(e){}
+  }
+  setInterval(report, 12000);
+  window.addEventListener('pagehide', function(){ saveHist(); report(); });
+
+  function render(){
+    var v = verdict();
+    var vd = document.getElementById('verdict');
+    vd.textContent = v.txt; vd.className = v.cls;
+    document.getElementById('out').value = JSON.stringify(summary(),null,1) + '\n== 蜜罐 ==\n' + JSON.stringify(honeypots) + '\n== 篡改 ==\n' + JSON.stringify(tampered) + '\n== 爆发输入 ==\n' + JSON.stringify(burstInputs);
+  }
+  window.dumpAll = function(){ render(); return dump(); };
+  window.copyAll = function(){ render(); var el=document.getElementById('out'); el.select&&el.select(); try{document.execCommand('copy')}catch(e){} };
+  setInterval(render, 3000); render();
+})();
+</script>
+</body>
+</html>
