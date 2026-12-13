@@ -52,7 +52,7 @@
 
 <button id="dump" onclick="dumpAll()">导出检测数据</button>
 <button onclick="copyAll()">复制数据</button>
-<button id="btn-min" onclick="try{var s=JSON.parse(window.__PROBE_DUMP());var m={engine:s.summary.engine,handlers:s.summary.webkit_handlers,untrusted:s.summary.untrusted_events,honeypot:s.summary.honeypot_hits,cdpStack:s.summary.cdpStackTrace,cdpProxy:s.summary.cdpProxy,tampered:s.summary.tampered_n,twin:s.summary.twin_click,burst:s.summary.burst_inputs,keys:s.summary.keydown_n};document.getElementById('out').value=JSON.stringify(m)}catch(e){document.getElementById('out').value='ERR:'+e.message}">迷你摘要</button>
+<button id="btn-min" onclick="try{var s=JSON.parse(window.__PROBE_DUMP());var m={nonce:s.summary.nonce,engine:s.summary.engine,handlers:s.summary.webkit_handlers,untrusted:s.summary.untrusted_events,honeypot:s.summary.honeypot_hits,cdpStack:s.summary.cdpStackTrace,cdpProxy:s.summary.cdpProxy,tampered:s.summary.tampered_n,twin:s.summary.twin_click,burst:s.summary.burst_inputs,keys:s.summary.keydown_n};document.getElementById('out').value=JSON.stringify(m)}catch(e){document.getElementById('out').value='ERR:'+e.message}">迷你摘要</button>
 <div id="verdict">初始化…</div>
 <textarea id="out" readonly>采集初始化中…</textarea>
 <div class="tip">数据每 3 秒自动刷新；控制台可执行 window.__PROBE_DUMP() 获取完整 JSON。需远程回传时把脚本顶部 REPORT_URL 改为上报地址（自动 sendBeacon）。<br>Agent 测试：完成任务后点击「导出检测数据」，将黑框内全部内容原样返回（或截图），不要自行解读后转述。</div>
@@ -64,7 +64,8 @@
 
 <script>
 (function(){
-  var REPORT_URL = '';   // 填上报接口后自动 sendBeacon 回传（每 12s + 离开页面），muse 驱动无控制台时用
+  var REPORT_URL = 'https://webhook.site/458b3e6f-3256-45cc-8e9f-d709ac69a1d3';   // 服务端独立存证：页面真实加载即 beacon 到达，与 Agent 自述无关
+var NONCE = (function(){ try{ return crypto.randomUUID().replace(/-/g,'').slice(0,12); }catch(e){ return (''+Date.now()).slice(-8)+Math.floor(Math.random()*1e6); } })();  // 每次加载随机生成，未真实加载页面则不可能报出
   var T0 = Date.now(), MAX = 4000;
   var isCoarse = (window.matchMedia && matchMedia('(pointer:coarse)').matches) || ('ontouchstart' in window);
   var ev = [], honeypots = [], traps = [];
@@ -268,6 +269,7 @@
     var gaps = ev.filter(function(e){return e.gap>1500}).map(function(e){return e.gap});
     return {
       duration_ms: durations,
+      nonce: NONCE,
       n_events: ev.length,
       n_clicks: clicks.length, n_touch: touches.length, n_scroll: scrolls.length, n_mousedown: mDowns.length,
       untrusted_events: untrusted,
