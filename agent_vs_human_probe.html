@@ -198,12 +198,21 @@ var NONCE = (function(){ try{ return crypto.randomUUID().replace(/-/g,'').slice(
   trap(window,'__nightmare','__nightmare'); trap(window,'domAutomation','domAutomation');
 
   // ============ E. 行为流 ============
+  var microTouch = [];   // 触摸微观签名：force/radius 常数性 + coalesced 采样（原生合成 vs 硬件采样的核心区分）
   function onEv(e){
     var o = {t:rel(), k:e.type, tr:!!e.isTrusted};
     try{
       if('touches' in e && e.touches && e.touches[0]){
         var tt = e.touches[0];
         o.x=tt.clientX; o.y=tt.clientY; o.fx=tt.force; o.rx=tt.radiusX; o.ry=tt.radiusY;
+        // 微观签名采集：合成 UITouch 参数恒定、真手指逐次抖动；coalesced 仅物理采样流产生
+        if(e.type==='touchstart' || e.type==='touchend'){
+          var coal = 0;
+          try{ if(e.getCoalescedEvents) coal = e.getCoalescedEvents().length; }catch(x){ coal = -1; }
+          var te = (e.type==='touchend' && e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : tt;
+          microTouch.push({k:e.type, fx:te.force, rx:te.radiusX, ry:te.radiusY, ts:Math.round(e.timeStamp), coal:coal, tr:!!e.isTrusted});
+          if(microTouch.length>60) microTouch.shift();
+        }
         if(e.type==='touchmove') touchMoveActive++;
       } else if(e.clientX!=null){ o.x=e.clientX; o.y=e.clientY; }
       if(e.target) o.el = elInfo(e.target);
@@ -292,6 +301,7 @@ var NONCE = (function(){ try{ return crypto.randomUUID().replace(/-/g,'').slice(
       notification_perm: FP.notification_perm, webkit_handlers: FP.webkit_handlers,
       engine: FP.engine, electron: FP.electron_outerInner, headless: FP.headless_ua_kw,
       tampered_n: tampered.length,
+      touch_micro: microTouch,   // force/radius 常数性分析用：合成=恒定值，真指=抖动；coal=0 无物理采样流（原生合成特征）
       twin_click: (function(){ var t = window.__TWIN; if(!t) return 'na';
         return {main_n:t.main_n, main_tr:t.main_tr, twin_n:t.twin_n, twin_tr:t.twin_tr,
           mismatch:(t.main_tr!==-1 && t.twin_tr!==-1 && t.main_tr!==t.twin_tr)?1:0,
@@ -334,7 +344,8 @@ var NONCE = (function(){ try{ return crypto.randomUUID().replace(/-/g,'').slice(
     if(!REPORT_URL || !navigator.sendBeacon) return;
     try{ navigator.sendBeacon(REPORT_URL, new Blob([dump()], {type:'application/json'})); }catch(e){}
   }
-  setInterval(report, 12000);
+  setTimeout(report, 15000);                     // 首报 15s：覆盖 Agent 任务窗口（muse 实测任务 18s），限流下也保证关键一条
+  var reportTimer = setInterval(function(){ if(Date.now()-T0 > 5*60*1000) clearInterval(reportTimer); report(); }, 60000);  // 后续 60s 一次，5 分钟封顶，避开 webhook.site 免费限流（12s 频率会 429）
   window.addEventListener('pagehide', function(){ saveHist(); report(); });
 
   function render(){
